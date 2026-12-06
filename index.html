@@ -514,11 +514,13 @@ function cardLinks(s){
 }
 let ageLabels=[];
 function relativeAge(value,now=Date.now()){
- const time=typeof value==='string'?Date.parse(value):NaN,age=now-time;
- if(!Number.isFinite(time)||age<0)return 'Last heard unavailable';
- if(age<3600000){const minutes=Math.round(age/60000);return minutes===0?'Last heard just now':'Last heard '+minutes+'m ago';}
- if(age>86400000){const days=Math.round(age/86400000);return 'Last heard '+days+(days===1?' day ago':' days ago');}
- return 'Last heard '+Math.round(age/3600000)+'h ago';
+ const time=typeof value==='string'?Date.parse(value):NaN;
+ if(!Number.isFinite(time)||time>now)return 'Last heard unavailable';
+ const day=easternDate(new Date(time)),today=easternDate(new Date(now)),clock=easternClock(time);
+ if(day===today)return 'Last heard at '+clock;
+ if(day===civilShift(today,-1))return 'Last heard Yesterday '+clock;
+ const p=easternParts(time),year=p.year!==easternParts(now).year?p.year+', ':'';
+ return 'Last heard '+p.month+' '+p.day+', '+year+clock;
 }
 function ageText(b){return b.latestPending?'Last heard loading…':relativeAge(b.latestAt);}
 function updateAges(){for(const entry of ageLabels)entry.node.textContent=ageText(entry.bird);}
