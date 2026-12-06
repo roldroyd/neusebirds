@@ -195,7 +195,7 @@
 .hourly-player .clip-fallback{margin:0}
 .hourly-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
 .hourly-inner{position:relative;width:max-content;min-width:100%}
-.hourly-table{border-collapse:separate;border-spacing:3px 3px;width:auto;margin:0 12px 0 0}
+.hourly-table{border-collapse:separate;border-spacing:3px 3px;width:auto;margin:0 12px 0 0;position:relative;z-index:1}
 .hourly-table th,.hourly-table td{padding:0;border:0;background:transparent;text-align:center;font-weight:500}
 .hourly-table thead th{font-size:.68rem;color:var(--muted);font-weight:600;padding:0 0 2px;font-variant-numeric:tabular-nums}
 .hourly-table th.h-species,.hourly-table td.h-species{text-align:left;position:sticky;left:0;z-index:2;background:var(--paper);padding-left:12px;padding-right:10px;min-width:210px;max-width:240px}
@@ -219,6 +219,14 @@
 .hourly-light .lbar{display:block;height:6px;border-radius:3px;width:30px}
 .hourly-light th.h-species{font-size:.62rem;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);font-weight:700}
 .hourly-table th.now-h{color:#8e6118}
+.hourly-table th.busy-h{color:#8e6118;font-weight:800}
+.hourly-table tr.busy-row td.h-species{background:#efe4cc}
+.hourly-table tr.busy-row .h-sp a{color:#8e6118;font-weight:800}
+.hourly-table tr.busy-row .hcell.empty,
+.hourly-table td.busy-col .hcell.empty{background:#ead9b8}
+.hourly-table tr.busy-row .hcell.future,
+.hourly-table td.busy-col .hcell.future{background:rgba(142,97,24,.06);box-shadow:inset 0 0 0 1px #e0d0ae}
+.busy-band{position:absolute;pointer-events:none;z-index:0;background:rgba(142,97,24,.11);border-radius:8px}
 .hourly-now{position:absolute;top:2px;bottom:4px;width:0;border-left:2px solid rgba(177,122,35,.7);pointer-events:none;z-index:1}
 .hourly-now::before{content:"";position:absolute;top:-1px;left:-6px;width:10px;height:10px;border-radius:50%;background:#b17a23}
 .hourly-foot{padding:8px 18px 0;font-size:.7rem;color:var(--muted);display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center}
@@ -2293,6 +2301,48 @@ function renderTodayStats(){
  if(sun&&sun.source==='calculated')note.push(sun.source==='calculated'?'Sunrise and sunset calculated locally (offline).':'');
  $('today-note').textContent=note.join(' ');
 }
+function busyAxes(rows,hours){
+ const hourTotals=hours.map(h=>rows.reduce((s,r)=>s+((r.cells[h]&&r.cells[h].count)||0),0));
+ const rowTotals=rows.map(r=>hours.reduce((s,h)=>s+((r.cells[h]&&r.cells[h].count)||0),0));
+ const maxH=Math.max(0,...hourTotals),maxR=Math.max(0,...rowTotals);
+ return {hours:maxH>0?hours.filter((_,i)=>hourTotals[i]===maxH):[],rowIds:maxR>0?rows.filter((_,i)=>rowTotals[i]===maxR).map(r=>r.id):[]};
+}
+function offsetIn(el,root){
+ let x=0,y=0,n=el;
+ while(n&&n!==root){x+=n.offsetLeft;y+=n.offsetTop;n=n.offsetParent;}
+ return {x,y,w:el.offsetWidth,h:el.offsetHeight};
+}
+function placeBusyBands(){
+ const inner=$('hourly-inner'),table=$('hourly-table');
+ if(!inner)return;
+ for(const el of inner.querySelectorAll('.busy-band'))el.remove();
+ if(!table||!table.tBodies.length||!table.tBodies[0].rows.length)return;
+ const pad=3,last=table.tBodies[0].rows[table.tBodies[0].rows.length-1];
+ if(!inner.offsetWidth)return;
+ for(const th of table.querySelectorAll('thead tr:first-child th.busy-h')){
+  const bot=last.cells[th.cellIndex];if(!bot)continue;
+  const top=offsetIn(th,inner),b=offsetIn(bot,inner);
+  const band=element('div',undefined,'busy-band');
+  band.setAttribute('aria-hidden','true');
+  band.style.left=(top.x-pad)+'px';
+  band.style.top=(top.y-pad)+'px';
+  band.style.width=(top.w+pad*2)+'px';
+  band.style.height=(b.y+b.h-top.y+pad*2)+'px';
+  inner.append(band);
+ }
+ for(const tr of table.querySelectorAll('tbody tr.busy-row')){
+  const end=tr.cells[tr.cells.length-1];if(!end)continue;
+  // Measure from the table's left and a non-sticky cell so a scrolled sticky species column cannot shift the band.
+  const tbl=offsetIn(table,inner),c=offsetIn(end,inner);
+  const band=element('div',undefined,'busy-band');
+  band.setAttribute('aria-hidden','true');
+  band.style.left=(tbl.x-pad)+'px';
+  band.style.top=(c.y-pad)+'px';
+  band.style.width=(c.x+c.w-tbl.x+pad*2)+'px';
+  band.style.height=(c.h+pad*2)+'px';
+  inner.append(band);
+ }
+}
 function renderHourly(){
  const w=currentWindow,day=todayDay(w),table=$('hourly-table'),status=$('hourly-status');
  const data=todayState.key===todayKey(w)?todayState.data:null;
@@ -2310,14 +2360,20 @@ function renderHourly(){
  const sun=todayState.sun[day];
  const thead=element('thead'),hr=element('tr');
  const th0=element('th','Species','h-species');th0.scope='col';hr.append(th0,element('th','Total','h-num'),element('th','Best','h-num'));
- for(const h of hours){const th=element('th',String(h).padStart(2,'0'));th.scope='col';th.title=hourLabel(h);if(h===nowH)th.className='now-h';th.dataset.h=h;hr.append(th);}
+ const busy=busyAxes(rows,hours),busyH=new Set(busy.hours),busyR=new Set(busy.rowIds);
+ for(const h of hours){
+  const th=element('th',String(h).padStart(2,'0'));th.scope='col';
+  th.title=hourLabel(h)+(busyH.has(h)?' · '+(busy.hours.length>1?'tied for busiest hour':'busiest hour'):'');
+  const cls=[];if(h===nowH)cls.push('now-h');if(busyH.has(h))cls.push('busy-h');if(cls.length)th.className=cls.join(' ');
+  th.dataset.h=h;hr.append(th);
+ }
  thead.append(hr);
  const lr=element('tr',undefined,'hourly-light');const l0=element('th','Light','h-species');lr.append(l0,element('th'),element('th'));
- for(const h of hours){const th=element('th'),bar=element('span',undefined,'lbar');bar.style.background=lightColor(hourDaylight(day,h,sun));th.append(bar);lr.append(th);}
+ for(const h of hours){const th=element('th'),bar=element('span',undefined,'lbar');bar.style.background=lightColor(hourDaylight(day,h,sun));th.append(bar);if(busyH.has(h))th.classList.add('busy-col');lr.append(th);}
  thead.append(lr);
  const tbody=element('tbody');
  for(const r of rows){
-  const s=meta.get(r.id),tr=element('tr'),td=element('td',undefined,'h-species'),sp=element('div',undefined,'h-sp');
+  const s=meta.get(r.id),tr=element('tr'),td=element('td',undefined,'h-species'),sp=element('div',undefined,'h-sp');if(busyR.has(r.id))tr.className='busy-row';
   const src=https(s.thumbnailUrl||s.imageUrl);
   if(src){const img=element('img');img.src=src;img.alt='';img.loading='lazy';img.width=30;img.height=30;sp.append(img);}else sp.append(element('span',undefined,'h-dot'));
   const nm=element('span'),a=element('a',s.commonName);a.href=speciesHref(s);a.addEventListener('click',e=>{e.preventDefault();openSpecies(s.id);});
@@ -2333,7 +2389,7 @@ function renderHourly(){
     b.setAttribute('aria-label',b.title);
     if(c.pick)b.addEventListener('click',()=>playHourly(b,s,h,c));else b.disabled=true;
    }else{b.disabled=true;b.classList.add(live&&h>nowH?'future':'empty');b.setAttribute('aria-label',s.commonName+' · '+hourLabel(h)+': none');}
-   cell.append(b);tr.append(cell);
+   if(busyH.has(h))cell.className='busy-col';cell.append(b);tr.append(cell);
   }
   tbody.append(tr);
  }
@@ -2342,15 +2398,17 @@ function renderHourly(){
  // legend + credit
  const foot=$('hourly-foot'),lg=element('span',undefined,'hourly-legend');lg.append('Fewer');
  for(const t of [0.12,0.35,0.6,0.85,1]){const sw=element('span');sw.style.background=mixAccent(t);lg.append(sw);}lg.append('More');
- foot.append(lg,element('span','Ringed cell = that species’ peak hour. Best = highest confidence.'));
+ foot.append(lg,element('span','Ringed cell = that species’ peak hour. Gold labels and bands mark the busiest hour and species. Best = highest confidence.'));
  if(sun)foot.append(element('span',sun.source==='calculated'?'Light row: calculated sunrise/sunset.':'Light row: sunrise-sunset.org (civil twilight shaded).'));
  requestAnimationFrame(()=>{
-  if(live&&hours.includes(nowH))placeNowLine(nowH,nowP.minute);
+  const layout=()=>{placeBusyBands();if(live&&hours.includes(nowH))placeNowLine(nowH,nowP.minute);};
+  layout();
   const sc=document.querySelector('#hourly-view .hourly-scroll');
   if(sc&&sc.scrollWidth>sc.clientWidth+4&&!todayState.userScrolled){
    const firstH=data.hours.findIndex(v=>v>0),th=table.querySelector('thead th[data-h="'+Math.max(0,firstH)+'"]'),sp=table.querySelector('thead th.h-species');
    if(th&&sp)sc.scrollLeft=Math.max(0,th.offsetLeft-sp.offsetWidth-14);
   }
+  requestAnimationFrame(layout);
  });
 }
 function placeNowLine(h,minute){
@@ -2399,7 +2457,7 @@ function setTodayMode(m){todayState.mode=m;applyTodayVisibility();if(m==='hourly
  $('tt-hourly').addEventListener('click',()=>setTodayMode('hourly'));
  $('hourly-hide').addEventListener('click',()=>{todayState.hideEmpty=!todayState.hideEmpty;try{localStorage.setItem('nb-hide-empty',todayState.hideEmpty?'1':'0');}catch{}applyTodayVisibility();renderHourly();});
  document.querySelector('#hourly-view .hourly-scroll').addEventListener('pointerdown',()=>{todayState.userScrolled=true;},{passive:true});
- let rt=null;window.addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(()=>{if(todayActive()&&todayState.mode==='hourly'&&currentWindow.offset===0){const p=easternParts(Date.now());placeNowLine(p.hour,p.minute);}},150);});
+ let rt=null;window.addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(()=>{if(todayActive()&&todayState.mode==='hourly'){placeBusyBands();if(currentWindow.offset===0){const p=easternParts(Date.now());placeNowLine(p.hour,p.minute);}}},150);});
  setInterval(()=>{if(todayActive()&&todayState.mode==='hourly'&&currentWindow.offset===0){const p=easternParts(Date.now());placeNowLine(p.hour,p.minute);}},60000);
  todayUpdate();
 }
